@@ -1,5 +1,31 @@
 <?php
 
+date_default_timezone_set('Asia/Jakarta');
+
+trait MencatatAktivitas {
+    private array $riwayatAktivitas = [];
+
+    public function catatAktivitas(string $aktivitas): void {
+        $this->riwayatAktivitas[] = ['waktu' => date('d-m-Y H:i:s'), 'keterangan' => $aktivitas];
+    }
+
+    public function tampilkanRiwayatAktivitas(): void {
+        if (!$this->riwayatAktivitas) {
+            echo '<p>Belum ada aktivitas.</p>';
+            return;
+        }
+        echo '<ul>';
+        foreach ($this->riwayatAktivitas as $a) {
+            echo '<li>[' . htmlspecialchars($a['waktu']) . '] ' . htmlspecialchars($a['keterangan']) . '</li>';
+        }
+        echo '</ul>';
+    }
+
+    // Dipakai agar riwayat tidak hilang saat halaman dimuat ulang (disimpan di session)
+    public function ambilRiwayatAktivitas(): array { return $this->riwayatAktivitas; }
+    public function muatRiwayatAktivitas(array $data): void { $this->riwayatAktivitas = $data; }
+}
+
 class Storage {
     const HEAD = "<?php exit; ?>\n";
 
@@ -34,6 +60,8 @@ class Pemeriksaan {
 }
 
 class PemeriksaanMata extends Pemeriksaan {
+    use MencatatAktivitas;
+
     private $minusKanan, $minusKiri, $silinderKanan, $silinderKiri;
 
     public function __construct($tanggal, $tempat, $catatan, $pemilik, $minusKanan, $minusKiri, $silinderKanan, $silinderKiri) {
@@ -49,6 +77,10 @@ class PemeriksaanMata extends Pemeriksaan {
     public function getSilinderKanan() { return $this->silinderKanan; }
     public function getSilinderKiri() { return $this->silinderKiri; }
 
+    public function tampilkanInformasi(): void {
+        $this->catatAktivitas("Pemeriksaan {$this->tanggal} di {$this->tempat} ditampilkan");
+    }
+
     public function toArray() {
         return [
             'tanggal' => $this->tanggal, 'tempat' => $this->tempat,
@@ -60,6 +92,8 @@ class PemeriksaanMata extends Pemeriksaan {
 }
 
 class RiwayatMata {
+    use MencatatAktivitas;
+
     private $data = [];
     private $file;
 
@@ -82,16 +116,27 @@ class RiwayatMata {
         Storage::tulis($this->file, array_map(fn($d) => $d->toArray(), $this->data));
     }
 
-    public function tambah($item) { $this->data[] = $item; $this->simpan(); }
+    public function tambah($item) {
+        $this->data[] = $item;
+        $this->simpan();
+        $this->catatAktivitas("Menambah pemeriksaan {$item->getTanggal()} di {$item->getTempat()}");
+    }
     public function semuaData() { return $this->data; }
     public function ambil($id) { return $this->data[$id] ?? null; }
     public function jumlah() { return count($this->data); }
 
     public function update($id, $item) {
-        if (isset($this->data[$id])) { $this->data[$id] = $item; $this->simpan(); }
+        if (isset($this->data[$id])) {
+            $this->data[$id] = $item;
+            $this->simpan();
+            $this->catatAktivitas("Mengubah pemeriksaan {$item->getTanggal()} di {$item->getTempat()}");
+        }
     }
 
     public function hapus($id) {
+        if (!isset($this->data[$id])) return;
+        $item = $this->data[$id];
+        $this->catatAktivitas("Menghapus pemeriksaan {$item->getTanggal()} di {$item->getTempat()}");
         unset($this->data[$id]);
         $this->data = array_values($this->data);
         $this->simpan();
@@ -160,7 +205,7 @@ class Auth {
     }
 
     public function logout() {
-        unset($_SESSION['auth']);
+        unset($_SESSION['auth'], $_SESSION['aktivitas']);
         session_regenerate_id(true);
     }
 
@@ -245,6 +290,7 @@ if (!$tampilLogin) {
     $me = $auth->user();
     $akses = new Authorization($me['role'], $me['username']);
     $riwayat = new RiwayatMata();
+    $riwayat->muatRiwayatAktivitas($_SESSION['aktivitas'] ?? []);
 
     if (isset($_POST['simpan']) || isset($_POST['update'])) {
         if (isset($_POST['update'])) {
@@ -264,6 +310,7 @@ if (!$tampilLogin) {
         );
 
         isset($_POST['update']) ? $riwayat->update($id, $item) : $riwayat->tambah($item);
+        $_SESSION['aktivitas'] = $riwayat->ambilRiwayatAktivitas();
         header('Location: index.php');
         exit;
     }
@@ -273,6 +320,7 @@ if (!$tampilLogin) {
         $target = $riwayat->ambil($idHapus);
         $akses->wajib($target && $akses->bolehHapus($target));
         $riwayat->hapus($idHapus);
+        $_SESSION['aktivitas'] = $riwayat->ambilRiwayatAktivitas();
         header('Location: index.php');
         exit;
     }
@@ -719,7 +767,7 @@ td.kolom-catatan {
                         </tr>
                     </thead>
                     <tbody>
-                    <?php foreach ($data as $i => $item): ?>
+                    <?php foreach ($data as $i => $item): $item->tampilkanInformasi(); ?>
                         <tr>
                             <td><?= htmlspecialchars($item->getTanggal()) ?></td>
                             <?php if ($akses->isAdmin()): ?><td><?= htmlspecialchars($item->getPemilik()) ?></td><?php endif; ?>
@@ -750,6 +798,24 @@ td.kolom-catatan {
                 </table>
             </div>
         <?php endif; ?>
+    </div>
+
+<?php if (!$akses->isAdmin()): ?>
+    <div class="card">
+        <h2>Aktivitas Kamu</h2>
+        <?php $riwayat->tampilkanRiwayatAktivitas(); ?>
+    </div>
+<?php endif; ?>
+
+    <div class="card">
+        <h2>Riwayat Aktivitas per Data</h2>
+        <?php if (!$data): ?>
+            <p>Belum ada aktivitas.</p>
+        <?php endif; ?>
+        <?php $no = 1; foreach ($data as $item): ?>
+            <strong>Data <?= $no++ ?> (<?= htmlspecialchars($item->getPemilik()) ?>)</strong>
+            <?php $item->tampilkanRiwayatAktivitas(); ?>
+        <?php endforeach; ?>
     </div>
 
     <p class="catatan-bawah">Catatan pribadi pemeriksaan mata, bukan diagnosis medis.</p>
